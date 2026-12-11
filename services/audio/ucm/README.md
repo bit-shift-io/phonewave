@@ -11,10 +11,12 @@ its own.
 | `eliza/Motorola-Edge70` | Motorola Edge 70 |
 | `sm7250/barbet` | Google Pixel 5a |
 | `sm8550/astonsnd` | OnePlus 12R |
+| `sm8450/Nothing-Phone-2` | Nothing Phone (2) |
 | `kaanapali/Nubia-NX809J` | RedMagic 11 Pro |
 | `kaanapali/OnePlus-Pad4` | OnePlus Pad 4 |
 | `kaanapali/Xiaomi-17` | Xiaomi 17 |
 | `sm8750/OnePlus-Pad3` | OnePlus Pad 3 |
+| `mt6877_mt6359/oneplus-ivan` | OnePlus Nord CE 2 5G |
 
 WirePlumber sets the phones' cards to software volume
 (`image/rootfs/usr/share/wireplumber/wireplumber.conf.d/51-phone-audio.conf`).

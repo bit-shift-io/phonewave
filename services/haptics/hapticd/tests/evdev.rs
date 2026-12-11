@@ -161,6 +161,8 @@ fn kernel_evdev_upload_play_stop_and_cleanup() {
             path,
             gain: None,
             gain_max: None,
+            effects: None,
+            min_duration_ms: 0,
         }],
         ..Config::default()
     };

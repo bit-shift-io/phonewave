@@ -71,6 +71,10 @@ pub enum Command {
     Release(Kind, String),
     /// The client left the bus; its claims go with it.
     Gone(String),
+    /// The system is entering sleep; pause sensor streams and signal once off.
+    Suspend(Sender<()>),
+    /// The system woke from sleep; resume claimed sensor streams.
+    Resume,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -78,6 +82,7 @@ pub struct Props {
     pub has_orientation: bool,
     pub orientation: Orientation,
     pub has_light: bool,
+    /// Lux; -1 before the first reading since the sensor started.
     pub light: f64,
     pub has_proximity: bool,
     pub near: bool,
@@ -100,7 +105,7 @@ impl Default for Props {
             has_orientation: false,
             orientation: Orientation::Undefined,
             has_light: false,
-            light: 0.0,
+            light: -1.0,
             has_proximity: false,
             near: false,
             has_accel: false,
@@ -169,7 +174,7 @@ impl Sensors {
         self.props.has_light
     }
 
-    /// Ambient light in lux.
+    /// Ambient light in lux; -1 before the first reading.
     #[zbus(property)]
     fn light(&self) -> f64 {
         self.props.light
@@ -252,7 +257,9 @@ impl Bus {
             .await?;
         let (out, changes) = async_channel::unbounded();
         ex.spawn(publish(conn.clone(), changes)).detach();
-        ex.spawn(follow_clients(conn, commands)).detach();
+        ex.spawn(follow_clients(conn.clone(), commands.clone()))
+            .detach();
+        ex.spawn(follow_sleep(conn, commands)).detach();
         Ok(Self { out })
     }
 
@@ -275,6 +282,67 @@ async fn follow_clients(conn: Connection, commands: Sender<Command>) {
         let Ok(args) = change.args() else { continue };
         if args.name().starts_with(':') && args.new_owner().is_none() {
             let _ = commands.send(Command::Gone(args.name().to_string())).await;
+        }
+    }
+}
+
+#[zbus::proxy(
+    interface = "org.freedesktop.login1.Manager",
+    default_service = "org.freedesktop.login1",
+    default_path = "/org/freedesktop/login1"
+)]
+trait LoginManager {
+    fn inhibit(
+        &self,
+        what: &str,
+        who: &str,
+        why: &str,
+        mode: &str,
+    ) -> zbus::Result<zbus::zvariant::OwnedFd>;
+
+    #[zbus(signal)]
+    fn prepare_for_sleep(&self, start: bool) -> zbus::Result<()>;
+}
+
+async fn inhibit_sleep(manager: &LoginManagerProxy<'_>) -> Option<zbus::zvariant::OwnedFd> {
+    match manager
+        .inhibit(
+            "sleep",
+            "steinerd",
+            "Pause sensor streams before sleep",
+            "delay",
+        )
+        .await
+    {
+        Ok(fd) => Some(fd),
+        Err(e) => {
+            eprintln!("steinerd: sleep inhibitor unavailable: {e}");
+            None
+        }
+    }
+}
+
+/// Pauses active sensor streams while the system sleeps so the ADSP sensor
+/// core does not wake the SoC during s2idle.
+async fn follow_sleep(conn: Connection, commands: Sender<Command>) {
+    let Ok(manager) = LoginManagerProxy::new(&conn).await else {
+        return;
+    };
+    let Ok(mut sleep) = manager.receive_prepare_for_sleep().await else {
+        return;
+    };
+    let mut lock = inhibit_sleep(&manager).await;
+    while let Some(sig) = sleep.next().await {
+        let Ok(args) = sig.args() else { continue };
+        if args.start {
+            let (tx, rx) = async_channel::bounded(1);
+            if commands.send(Command::Suspend(tx)).await.is_ok() {
+                let _ = rx.recv().await;
+            }
+            drop(lock.take());
+        } else {
+            lock = inhibit_sleep(&manager).await;
+            let _ = commands.send(Command::Resume).await;
         }
     }
 }

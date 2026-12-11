@@ -116,6 +116,16 @@ The ADSP is not started yet (issue #10), so this image has no `barbet` card
 until that order lands. Microphone capture also carried a DC offset in the
 bring-up.
 
+## Sensors
+
+The LSM6DSR accelerometer and gyroscope, TCS3701 ambient light and
+proximity, MMC56X3X magnetometer and ICP101XX pressure sensor run on the
+ADSP's sensor process, served by the shared `hexagonrpcd`. The tail turns
+the service on, asks for the registry to be generated from the vendor's
+sensor JSONs, carries the ADSP's platform attributes, and names the screen's
+top axis for steinerd. steinerd serves `org.steinerd.Sensors1`; Denial takes
+rotation and brightness from it. See `devices/barbet/sensors/README.md`.
+
 ## Bluetooth
 
 The controller is the WCN3990 behind the modem. The ROM answers the version
@@ -134,6 +144,44 @@ in-band-sleep handshake for this board; with it enabled, standard HCI
 commands time out and the controller dumps, taking the shared Wi-Fi with it.
 The rebind that would bring Bluetooth up after Wi-Fi is part of issue #10,
 so no device script ships here.
+
+## Fingerprint
+
+The rear reader is an FPC1020-family sensor whose SPI bus TrustZone owns.
+Linux never touches the bus: the kernel driver (linux-perpetua's
+`fpc-qsee`, PR #87) resets the module (GPIO 16), waits for its interrupt
+(GPIO 112), loads the phone's own `fpctzappfingerprint.mbn` through
+QSEECOM, and relays command frames between one worker and the trusted
+application. The worker behind fprintd (`fingerprint-phonewave`'s
+`fpc/fpc-worker`) serves the application's file-service callbacks on the
+kernel's second node and drives the biometric API. It answers both host
+services the application uses: the plain file service (listener `0xa`) and
+the GlobalPlatform secure-file service (`0x7000`, 504 KiB) through which
+the template database is stored and loaded.
+
+The boot image tail carries what the stock system used for the sensor:
+the signed `fpctzappfingerprint` split image, `fingerprint/sensor.conf`
+naming `fpc` for the helper, and Denial's `denial/fingerprint.json`. The
+fprintd drop-in allows the worker's two device nodes.
+
+For kernel testing, `boot/swap-kernel.sh` replaces the kernel inside a
+working boot image while keeping the tail byte for byte (the packer
+builds a fresh image without the tail), and re-signs the AVB hash with
+the template's parameters.
+
+To test: boot with the tail and the `fingerprint-phonewave` package, then
+`fprintd-list <user>` (discovery), `fprintd-enroll <user>` (capture
+stages; `dmesg | grep fpc` shows the application start and its build
+info), and `fprintd-verify <user>`. Enrollment (eight presses), verify and
+the template database all work: the worker stores the database through the
+GPFS listener and reloads it after the trusted application restarts.
+
+The trusted application commits a template only with an authorization
+token from the phone's Gatekeeper. The stock system passes it through the
+keymaster64 trusted application; until that provider is packaged here the
+worker needs a root HAT provider on `/run/fingerprint-enroll/enroll.sock`
+(see the FPC section of PR #27). That provider is a separate piece of work
+from this worker.
 
 ## Notes
 

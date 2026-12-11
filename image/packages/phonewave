@@ -4,9 +4,11 @@ phonewave-system
 phonewave-image
 hapticd
 zram-swap
+aleph2
 rtc-offset
 radio-addr
 accessory-pair
+stylus-link
 alsa-ucm-phonewave
 callaudio
 calls-manager
@@ -35,6 +37,7 @@ fingerprint-phonewave
 # Mesa main, for the Adreno 722, in place of Arch's.
 mesa-denial
 vulkan-freedreno-denial
+vulkan-panfrost-denial
 vulkan-mesa-implicit-layers-denial
 # FFmpeg whose V4L2 decoders hand Firefox dma-bufs (hardware video), in
 # place of Arch's.
