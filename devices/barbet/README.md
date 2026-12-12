@@ -70,6 +70,7 @@ calibration.
 | `bdwlan-barbet.bin` | `vendor_a/firmware/`, through the vault | ath10k's `board.bin` and the generated `board-2.bin`, under `ath10k/WCN3990/hw1.0/barbet/` |
 | `rt5514p_dsp_fw{1..4}.bin` | `vendor_a/firmware/`, through the vault | the tail root, because the codec requests them by bare name |
 | `crbtfw32.tlv`, `crnv32.bin`, `crnv32u.bin` | `vendor_a/firmware/`, through the vault | `firmware/qca/` |
+| `fpctzappfingerprint.mbn` | `vendor_a/firmware/`, through the vault | `firmware/qcom/sm7250/google/barbet/`, where `fpc-qsee` and the helper load it |
 
 ath10k asks for `hw1.0/barbet/<file>` first and falls back to `hw1.0/<file>`
 (`ath10k_fetch_fw_file()`), so its `firmware-5.bin` is the image's
