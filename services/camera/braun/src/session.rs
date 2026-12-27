@@ -290,6 +290,8 @@ impl Session {
         }
         let tone = Tone::new();
         let mut since_exposure = 0;
+        // The point the user last tapped, which exposure meters on.
+        let mut spot = None;
         let mut sequence = 0u64;
         loop {
             if WANTED.load(Ordering::SeqCst) != self.id {
@@ -314,6 +316,8 @@ impl Session {
                         if let Some(lens) = &camera.lens {
                             sweep = Some(Sweep::coarse(x, y, lens));
                         }
+                        spot = Some(isp::unturned(x, y, camera.rotation, camera.mirror));
+                        since_exposure = AE_EVERY;
                     }
                     Request::Release(slot) => {
                         if let Some(held) = held.get_mut(slot as usize) {
@@ -380,7 +384,7 @@ impl Session {
             };
             since_exposure += 1;
             if since_exposure >= AE_EVERY
-                && let Some(next) = isp::meter(&stats, exposure, &camera)
+                && let Some(next) = isp::meter(&stats, exposure, &camera, spot)
             {
                 exposure = next;
                 device

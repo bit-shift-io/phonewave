@@ -2,7 +2,8 @@
 //! straight from the raw samples, and the statistics auto exposure, white
 //! balance and focus run on. Methods as in Phonewave's libcamera patches for
 //! the main camera: exposure meters the mean at 18% grey and lets at most 4%
-//! of the frame near clipping; white balance is the grey of the zones near
+//! of the frame near clipping, darkening by at most a stop for that, or meters
+//! the point the user tapped; white balance is the grey of the zones near
 //! the illuminant locus, projected onto it, which also gives the colour
 //! temperature the matrix is chosen by. Lens shading is undone first, by
 //! the stock tuning's gain maps.
@@ -16,6 +17,12 @@ const TARGET_MEAN: f32 = 0.18;
 /// At most this share of the frame may sit over `HIGHLIGHT`.
 const HIGHLIGHT_SHARE: f32 = 0.04;
 const HIGHLIGHT: f32 = 0.9;
+/// Keeping highlights from clipping may darken the frame to this share of
+/// the exposure the mean asks for and no further: a bright sky in a corner
+/// otherwise left the rest of the scene black.
+const HIGHLIGHT_LIMIT: f32 = 0.5;
+/// Zones around a tapped point that its exposure is metered on, each way.
+const SPOT_REACH: usize = 1;
 /// Exposure changes by the square root of what the meter asks, at most
 /// this factor a step, and not at all within the dead band.
 const AE_STEP: f32 = 1.6;
@@ -770,11 +777,58 @@ fn clipped_light(mut rgb: [f32; 3], clipped: [bool; 3], clipping: f32) -> [f32; 
     rgb.map(|value| value + (TONE_RANGE - value) * white)
 }
 
+/// Where the upright preview's point (`x`, `y`), 0 to 1 across and down,
+/// falls in the frame the statistics are gathered on, before it is turned
+/// clockwise by `rotation` and, when `mirror`, mirrored.
+pub fn unturned(x: f32, y: f32, rotation: u32, mirror: bool) -> (f32, f32) {
+    let x = if mirror { 1.0 - x } else { x };
+    match rotation {
+        90 => (y, 1.0 - x),
+        180 => (1.0 - x, 1.0 - y),
+        270 => (1.0 - y, x),
+        _ => (x, y),
+    }
+}
+
+/// The green over the zones around `spot` (in the frame's own orientation)
+/// against the whole frame's; none when the spot has no unclipped cells.
+fn spot_ratio(stats: &Stats, spot: (f32, f32)) -> Option<f32> {
+    let zone = |value: f32, count: usize| ((value * count as f32) as usize).min(count - 1);
+    let (cx, cy) = (zone(spot.0, ZONES_X), zone(spot.1, ZONES_Y));
+    let (mut near, mut near_count, mut all, mut all_count) = (0f64, 0u64, 0f64, 0u64);
+    for (index, (sums, &count)) in stats.zones.iter().zip(&stats.counts).enumerate() {
+        let (zx, zy) = (index % ZONES_X, index / ZONES_X);
+        all += sums[1];
+        all_count += u64::from(count);
+        if zx.abs_diff(cx) <= SPOT_REACH && zy.abs_diff(cy) <= SPOT_REACH {
+            near += sums[1];
+            near_count += u64::from(count);
+        }
+    }
+    if near_count == 0 || all <= 0.0 || near <= 0.0 {
+        return None;
+    }
+    Some(((near / near_count as f64) / (all / all_count as f64)) as f32)
+}
+
 /// The exposure the meter asks for after `stats` were taken at `current`.
-pub fn meter(stats: &Stats, current: Exposure, camera: &Camera) -> Option<Exposure> {
+/// With a `spot`, a point the user picked in the frame's own orientation,
+/// the zones around it are brought to the mean's target instead, and
+/// highlights elsewhere may clip.
+pub fn meter(
+    stats: &Stats,
+    current: Exposure,
+    camera: &Camera,
+    spot: Option<(f32, f32)>,
+) -> Option<Exposure> {
     let by_mean = TARGET_MEAN / stats.mean.max(1e-4);
-    let by_highlights = HIGHLIGHT / stats.high.max(1e-4);
-    let wanted = by_mean.min(by_highlights);
+    let wanted = match spot.and_then(|spot| spot_ratio(stats, spot)) {
+        Some(ratio) => by_mean / ratio.max(1e-3),
+        None => {
+            let by_highlights = HIGHLIGHT / stats.high.max(1e-4);
+            by_mean.min(by_highlights.max(by_mean * HIGHLIGHT_LIMIT))
+        }
+    };
     if wanted < AE_DEAD_BAND && wanted > 1.0 / AE_DEAD_BAND {
         return None;
     }
@@ -926,7 +980,10 @@ pub fn sharpness_slice(bgra: &[u8], width: usize, height: usize, x: f32, y: f32)
 
 #[cfg(test)]
 mod tests {
-    use super::{TONE_POINTS, TONE_RANGE, Tone, clipped_light, lift, tone_curve};
+    use super::{
+        Stats, TONE_POINTS, TONE_RANGE, Tone, ZONES_X, ZONES_Y, clipped_light, lift, spot_ratio,
+        tone_curve, unturned,
+    };
 
     #[test]
     fn curve_goes_through_its_points() {
@@ -985,5 +1042,34 @@ mod tests {
         assert!((lift(0.01, 6.0) / 0.06 - 1.0).abs() < 0.06);
         assert!((lift(1.0, 6.0) - 1.0).abs() < 1e-6);
         assert_eq!(lift(0.3, 1.0), 0.3);
+    }
+    #[test]
+    fn unturned_undoes_each_turn() {
+        // A point a quarter across the top of the upright preview.
+        assert_eq!(unturned(0.25, 0.0, 0, false), (0.25, 0.0));
+        assert_eq!(unturned(0.25, 0.0, 90, false), (0.0, 0.75));
+        assert_eq!(unturned(0.25, 0.0, 180, false), (0.75, 1.0));
+        assert_eq!(unturned(0.25, 0.0, 270, false), (1.0, 0.25));
+        assert_eq!(unturned(0.25, 0.0, 0, true), (0.75, 0.0));
+    }
+
+    #[test]
+    fn a_spot_in_shadow_asks_for_more_light_than_the_frame() {
+        // Every zone bright but the top-left corner, ten times darker.
+        let mut zones = vec![[0.5f64, 0.5, 0.5]; ZONES_X * ZONES_Y];
+        for zy in 0..3 {
+            for zx in 0..3 {
+                zones[zy * ZONES_X + zx] = [0.05; 3];
+            }
+        }
+        let stats = Stats {
+            mean: 0.18,
+            high: 0.5,
+            zones,
+            counts: vec![1; ZONES_X * ZONES_Y],
+        };
+        let ratio = spot_ratio(&stats, (0.05, 0.05)).unwrap();
+        assert!(ratio < 0.15, "{ratio}");
+        assert!(spot_ratio(&stats, (0.9, 0.9)).unwrap() > 1.0);
     }
 }
