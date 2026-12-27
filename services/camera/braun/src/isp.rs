@@ -27,6 +27,8 @@ const SPOT_REACH: usize = 1;
 /// this factor a step, and not at all within the dead band.
 const AE_STEP: f32 = 1.6;
 const AE_DEAD_BAND: f32 = 1.08;
+/// The most one jump after a tap changes the exposure by, each way.
+const AE_JUMP: f32 = 16.0;
 /// White balance zones.
 pub const ZONES_X: usize = 16;
 pub const ZONES_Y: usize = 12;
@@ -814,12 +816,14 @@ fn spot_ratio(stats: &Stats, spot: (f32, f32)) -> Option<f32> {
 /// The exposure the meter asks for after `stats` were taken at `current`.
 /// With a `spot`, a point the user picked in the frame's own orientation,
 /// the zones around it are brought to the mean's target instead, and
-/// highlights elsewhere may clip.
+/// highlights elsewhere may clip. A `jump` goes there in one step, as
+/// after a tap, where the focus sweep waits for exposure to settle.
 pub fn meter(
     stats: &Stats,
     current: Exposure,
     camera: &Camera,
     spot: Option<(f32, f32)>,
+    jump: bool,
 ) -> Option<Exposure> {
     let by_mean = TARGET_MEAN / stats.mean.max(1e-4);
     let wanted = match spot.and_then(|spot| spot_ratio(stats, spot)) {
@@ -832,7 +836,11 @@ pub fn meter(
     if wanted < AE_DEAD_BAND && wanted > 1.0 / AE_DEAD_BAND {
         return None;
     }
-    let factor = wanted.sqrt().clamp(1.0 / AE_STEP, AE_STEP);
+    let factor = if jump {
+        wanted.clamp(1.0 / AE_JUMP, AE_JUMP)
+    } else {
+        wanted.sqrt().clamp(1.0 / AE_STEP, AE_STEP)
+    };
     let next = Exposure::of(current.total(camera) * factor, camera);
     let changed = next.lines != current.lines
         || (next.gain - current.gain).abs() > 0.01

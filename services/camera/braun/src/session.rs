@@ -292,6 +292,8 @@ impl Session {
         let mut since_exposure = 0;
         // The point the user last tapped, which exposure meters on.
         let mut spot = None;
+        // A tap's exposure is reached in one step.
+        let mut jump = false;
         let mut sequence = 0u64;
         loop {
             if WANTED.load(Ordering::SeqCst) != self.id {
@@ -318,6 +320,7 @@ impl Session {
                         }
                         spot = Some(isp::unturned(x, y, camera.rotation, camera.mirror));
                         since_exposure = AE_EVERY;
+                        jump = true;
                     }
                     Request::Release(slot) => {
                         if let Some(held) = held.get_mut(slot as usize) {
@@ -384,7 +387,8 @@ impl Session {
             };
             since_exposure += 1;
             if since_exposure >= AE_EVERY
-                && let Some(next) = isp::meter(&stats, exposure, &camera, spot)
+                && let Some(next) =
+                    isp::meter(&stats, exposure, &camera, spot, std::mem::take(&mut jump))
             {
                 exposure = next;
                 device
