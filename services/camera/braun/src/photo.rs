@@ -17,6 +17,8 @@ const MAX_SHIFT: i32 = 64;
 /// no shift.
 const SHIFT_WORTH: f32 = 0.9;
 const QUALITY: u8 = 92;
+/// Held while a photo is developed.
+static DEVELOPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Frames taken at one exposure.
 pub struct Group {
@@ -282,6 +284,11 @@ pub fn develop(
     rendering: &Rendering,
     out: File,
 ) -> std::io::Result<()> {
+    // One photo at a time: each holds hundreds of megabytes while it is
+    // developed, and several at once ran the phone out of memory.
+    let _one = DEVELOPING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let started = std::time::Instant::now();
     let (width, height) = (camera.width as usize, camera.height as usize);
     let (cells_x, cells_y) = (width / 2, height / 2);
